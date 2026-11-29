@@ -1,0 +1,54 @@
+# End-to-end updater check on a clean Windows runner: install release `from` silently, then let that
+# installed app update itself from release `to`'s latest.json (app flag --update-self-test: check,
+# download, verify the signature, install), and confirm the installed app is now `to`.
+#   gh workflow run updater-e2e.yml -R hamlet2k/sc-mapper-releases -f from=v0.33.0 -f to=v0.33.1-test.1
+name: Updater end-to-end
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Release to install first, e.g. v0.33.0"
+        required: true
+      to:
+        description: "Release whose latest.json it should update to"
+        required: true
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install the `from` release silently (per user)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ inputs.from }}".TrimStart("v")
+          gh release download "${{ inputs.from }}" --repo "${{ github.repository }}" --pattern "SC-Mapper_${v}_x64-setup.exe" --dir dl
+          Start-Process "dl/SC-Mapper_${v}_x64-setup.exe" -ArgumentList "/S" -Wait
+          $exe = "$env:LOCALAPPDATA\SC Mapper\sc-tauri.exe"
+          if (-not (Test-Path $exe)) { Get-ChildItem "$env:LOCALAPPDATA\SC Mapper" -ErrorAction SilentlyContinue; throw "not installed at $exe" }
+          "installed: $((Get-Item $exe).VersionInfo.ProductVersion)"
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SC Mapper.lnk")) { throw "no Start menu shortcut" }
+          "Start menu shortcut ok"
+      - name: Update itself from `to`
+        shell: pwsh
+        run: |
+          $exe = "$env:LOCALAPPDATA\SC Mapper\sc-tauri.exe"
+          $log = "$env:RUNNER_TEMP\update.log"
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ inputs.to }}/latest.json"
+          Start-Process $exe -ArgumentList "--update-self-test", $url, $log
+          $want = "${{ inputs.to }}".TrimStart("v")
+          $base = $want -replace '-.*', ''   # the exe's ProductVersion may drop a pre-release suffix
+          $deadline = (Get-Date).AddMinutes(8)
+          do {
+            Start-Sleep 5
+            $now = (Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+          } until ($now -eq $want -or $now -eq $base -or (Get-Date) -gt $deadline)
+          "--- app log ---"; Get-Content $log -ErrorAction SilentlyContinue
+          "installed now: $now"
+          Get-Process sc-tauri -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($now -ne $want -and $now -ne $base) { throw "expected $want after the update, found $now" }
+          if (-not (Select-String -Path $log -Pattern "^found $([regex]::Escape($want))" -Quiet)) { throw "the app did not report finding $want" }
+          "UPDATE_E2E_OK $want"

@@ -1,0 +1,106 @@
+# Builds SC Mapper's signed Windows installer from a tagged version of the (private) app repo and
+# publishes it here with latest.json for the in-app updater.
+#   gh workflow run release.yml -R hamlet2k/sc-mapper-releases -f tag=v0.33.0
+# Secrets: SC_TAURI_DEPLOY_KEY (read-only deploy key of hamlet2k/sc-tauri),
+#          TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD (update signing key).
+# Only people with write access can run it (workflow_dispatch); fork PRs never see the secrets.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "App tag to build, e.g. v0.33.0 (must match tauri.conf.json version)"
+        required: true
+      prerelease:
+        description: "Publish as a pre-release (test channel: not served as latest)"
+        type: boolean
+        default: false
+      notes:
+        description: "Release notes (shown in the app's Settings → About)"
+        required: false
+        default: ""
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ inputs.tag }}
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the app at the tag
+        uses: actions/checkout@v4
+        with:
+          repository: hamlet2k/sc-tauri
+          ref: ${{ inputs.tag }}
+          ssh-key: ${{ secrets.SC_TAURI_DEPLOY_KEY }}
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+      - name: Version must match the tag
+        shell: pwsh
+        run: |
+          $v = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$v" -ne "${{ inputs.tag }}") { throw "tauri.conf.json version $v does not match tag ${{ inputs.tag }}" }
+          "VERSION=$v" | Out-File -Append $env:GITHUB_ENV
+      - name: Install
+        working-directory: app
+        run: npm ci
+      - name: Tests (vitest + cargo)
+        working-directory: app
+        shell: pwsh
+        run: |
+          npx vitest run
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --lib --manifest-path src-tauri/Cargo.toml
+      - name: Build the signed installer
+        working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --bundles nsis --config src-tauri/tauri.release.conf.json
+      - name: Assets and latest.json
+        shell: pwsh
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: |
+          $setup = Get-ChildItem "app/src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "no installer built" }
+          $sig = (Get-Content "$($setup.FullName).sig" -Raw).Trim()
+          New-Item -ItemType Directory -Force out | Out-Null
+          $name = "SC-Mapper_${env:VERSION}_x64-setup.exe"
+          Copy-Item $setup.FullName "out/$name"
+          Copy-Item "$($setup.FullName).sig" "out/$name.sig"
+          # A stable name for the website's download button (releases/latest/download/SC-Mapper-setup.exe).
+          Copy-Item $setup.FullName "out/SC-Mapper-setup.exe"
+          $notes = if ($env:NOTES) { $env:NOTES } else { "SC Mapper $env:VERSION" }
+          $latest = [ordered]@{
+            version  = $env:VERSION
+            notes    = $notes
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $sig
+                url       = "https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}/$name"
+              }
+            }
+          }
+          $latest | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8NoBOM out/latest.json
+          $notes | Out-File -Encoding utf8NoBOM notes.md
+          Get-ChildItem out | Format-Table Name, Length
+          (Get-FileHash "out/$name" -Algorithm SHA256).Hash
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $pre = if ("${{ inputs.prerelease }}" -eq "true") { "--prerelease" } else { "--latest" }
+          gh release create "${{ inputs.tag }}" (Get-ChildItem out).FullName --repo "${{ github.repository }}" --title "SC Mapper $env:VERSION" --notes-file notes.md $pre
