@@ -66,7 +66,7 @@ jobs:
             [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
             $bmp.Save("$out\$name.png", [System.Drawing.Imaging.ImageFormat]::Png); "shot $name"
           }
-          function Measure($p) {
+          function Get-WinRect($p) {
             $p.Refresh(); $h = $p.MainWindowHandle; $r = New-Object N+R; $c = New-Object N+R
             [N]::GetWindowRect($h, [ref]$r) | Out-Null; [N]::GetClientRect($h, [ref]$c) | Out-Null
             $ex = [N]::GetWindowLong($h, -20)
@@ -77,11 +77,11 @@ jobs:
           $p = Start-Process $exe -PassThru
           $d = (Get-Date).AddSeconds(40); while ((Get-Date) -lt $d) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 300 }
           Start-Sleep 12
-          "FIRST LAUNCH"; Measure $p
+          "FIRST LAUNCH"; Get-WinRect $p
           Shot "1-opaque"
           [N]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1
           [System.Windows.Forms.SendKeys]::SendWait("^+o"); Start-Sleep 3
-          "OVERLAY ON"; Measure $p
+          "OVERLAY ON"; Get-WinRect $p
           Shot "2-overlay"
           $p.CloseMainWindow() | Out-Null; $p.WaitForExit(20000) | Out-Null
           $state = "$env:APPDATA\com.scmapper.tauri\.window-state.json"
@@ -89,7 +89,7 @@ jobs:
           $p = Start-Process $exe -PassThru
           $d = (Get-Date).AddSeconds(40); while ((Get-Date) -lt $d) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 300 }
           Start-Sleep 10
-          "RELAUNCH (overlay setting persisted, window restored)"; Measure $p
+          "RELAUNCH (overlay setting persisted, window restored)"; Get-WinRect $p
           Shot "3-relaunch"
           Stop-Process -Id $p.Id -Force
       - uses: actions/upload-artifact@v4
