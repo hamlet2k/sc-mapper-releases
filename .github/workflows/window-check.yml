@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag: { description: "release tag, e.g. v0.36.0", required: true }
+      allbinds: { description: "0.38.0+: after relaunch, overlay off and open All binds (rail item under Overlay)", type: boolean, default: false }
 permissions:
   contents: read
 jobs:
@@ -44,6 +45,7 @@ jobs:
           "installed: $((Get-Item "$env:LOCALAPPDATA\SC Mapper\sc-tauri.exe").VersionInfo.ProductVersion)"
       - name: Launch, measure, capture, overlay on, capture, close, relaunch
         shell: pwsh
+        env: { ALLBINDS: "${{ inputs.allbinds }}" }
         run: |
           $out = "$env:RUNNER_TEMP\shots"; New-Item -ItemType Directory $out | Out-Null
           Add-Type -AssemblyName System.Drawing, System.Windows.Forms
@@ -97,6 +99,16 @@ jobs:
           Start-Sleep 10
           "RELAUNCH (overlay setting persisted, window restored)"; Get-WinRect $p
           Shot "3-relaunch"
+          if ($env:ALLBINDS -eq 'true') {
+            [N]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1
+            $r = New-Object N+R; [N]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+            function ClickAt($x, $y) { [N]::SetCursorPos($r.L + $x, $r.T + $y) | Out-Null; Start-Sleep -Milliseconds 300; [N]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [N]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 2 }
+            ClickAt 36 89    # Overlay off again
+            ClickAt 36 121   # All binds, the next rail item
+            [N]::SetCursorPos($r.L + 600, $r.T + 400) | Out-Null; Start-Sleep 2
+            "ALL BINDS"; Get-WinRect $p
+            Shot "4-all-binds"
+          }
           Stop-Process -Id $p.Id -Force
       - uses: actions/upload-artifact@v4
         with: { name: window-check-shots, path: "${{ runner.temp }}/shots" }
